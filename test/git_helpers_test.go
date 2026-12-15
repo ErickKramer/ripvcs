@@ -3,6 +3,7 @@ package test
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"ripvcs/utils"
 	"strings"
 	"testing"
@@ -220,6 +221,121 @@ func TestCloneGitRepo(t *testing.T) {
 	testingSha := "839b622bc40ec62307d6ba0615adb9b8bd1cbc30"
 	if utils.GitClone("https://github.com/ros2/demos.git", testingSha, repoPath, true, false, false, false) != utils.SuccessfullClone {
 		t.Errorf("Expected to successfully clone git repository given a SHA")
+	}
+}
+
+func runGit(t *testing.T, path string, args ...string) string {
+	t.Helper()
+	args = append([]string{"-C", path, "-c", "user.name=test", "-c", "user.email=test@test", "-c", "commit.gpgsign=false"}, args...)
+	output, err := exec.Command("git", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %s", args, output)
+	}
+	return strings.TrimSpace(string(output))
+}
+
+// commitEmpty Create an empty commit and return its SHA
+func commitEmpty(t *testing.T, path string, msg string) string {
+	t.Helper()
+	runGit(t, path, "commit", "--allow-empty", "-m", msg)
+	return runGit(t, path, "rev-parse", "HEAD")
+}
+
+func setProtocolVersion(t *testing.T, version string) {
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "protocol.version")
+	t.Setenv("GIT_CONFIG_VALUE_0", version)
+}
+
+func TestShallowCloneGivenSha(t *testing.T) {
+	remotePath := t.TempDir()
+	runGit(t, remotePath, "init")
+	commitEmpty(t, remotePath, "first")
+	pinnedSha := commitEmpty(t, remotePath, "pinned")
+	commitEmpty(t, remotePath, "newest")
+
+	tests := []struct {
+		name            string
+		version         string
+		protocolVersion string
+		expectedCommits string
+	}{
+		{"full sha is shallow", pinnedSha, "2", "1"},
+		{"short sha falls back to full clone", pinnedSha[:10], "2", "2"},
+		// Protocol v0 servers refuse to serve unadvertised commits by default
+		{"refused fetch falls back to full clone", pinnedSha, "0", "2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setProtocolVersion(t, tt.protocolVersion)
+
+			repoPath := filepath.Join(t.TempDir(), "clone")
+			if utils.GitClone("file://"+remotePath, tt.version, repoPath, false, true, false, false) != utils.SuccessfullClone {
+				t.Fatalf("Expected to successfully clone git repository given a SHA with shallow enabled")
+			}
+			if sha := utils.GetGitCommitSha(repoPath); sha != pinnedSha {
+				t.Errorf("Expected HEAD at %s. Got %s", pinnedSha, sha)
+			}
+			count, err := utils.RunGitCmd(repoPath, "rev-list", nil, "HEAD", "--count")
+			if err != nil || strings.TrimSpace(count) != tt.expectedCommits {
+				t.Errorf("Expected %s commits. Got %s", tt.expectedCommits, count)
+			}
+		})
+	}
+}
+
+func TestSwitchExistingCloneToMissingSha(t *testing.T) {
+	tests := []struct {
+		name            string
+		shallow         bool
+		shortSha        bool
+		protocolVersion string
+		expectedCommits string
+	}{
+		{"shallow clone stays shallow", true, false, "2", "1"},
+		{"shallow clone given short sha", true, true, "2", "3"},
+		{"shallow clone with refused fetch", true, false, "0", "3"},
+		{"full clone keeps its history", false, false, "2", "3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setProtocolVersion(t, tt.protocolVersion)
+			remotePath := t.TempDir()
+			runGit(t, remotePath, "init")
+			commitEmpty(t, remotePath, "first")
+			commitEmpty(t, remotePath, "second")
+
+			repoPath := filepath.Join(t.TempDir(), "clone")
+			if utils.GitClone("file://"+remotePath, "", repoPath, false, tt.shallow, false, false) != utils.SuccessfullClone {
+				t.Fatalf("Expected to successfully clone git repository")
+			}
+
+			// Neither the default branch nor the tip of any other branch
+			runGit(t, remotePath, "switch", "--create", "other")
+			pinnedSha := commitEmpty(t, remotePath, "pinned")
+			commitEmpty(t, remotePath, "newest")
+
+			version := pinnedSha
+			if tt.shortSha {
+				version = pinnedSha[:10]
+			}
+			if utils.GitClone("file://"+remotePath, version, repoPath, false, tt.shallow, false, false) != utils.SwitchedBranch {
+				t.Fatalf("Expected to switch existing git repository to a new SHA")
+			}
+			if sha := utils.GetGitCommitSha(repoPath); sha != pinnedSha {
+				t.Errorf("Expected HEAD at %s. Got %s", pinnedSha, sha)
+			}
+			if count := runGit(t, repoPath, "rev-list", "HEAD", "--count"); count != tt.expectedCommits {
+				t.Errorf("Expected %s commits. Got %s", tt.expectedCommits, count)
+			}
+		})
+	}
+}
+
+func TestRunGitCmdReportsGitError(t *testing.T) {
+	_, err := utils.RunGitCmd(t.TempDir(), "switch", nil, "nonexisting")
+	if err == nil || !strings.Contains(err.Error(), "not a git repository") {
+		t.Errorf("Expected the error to include the output of git. Got %v", err)
 	}
 }
 
