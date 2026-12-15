@@ -12,9 +12,9 @@ import (
 
 var (
 	// These variables should be set using ldflags during the build
-	Version   = "v1.0.4"
-	Commit    = "bcda499"
-	BuildDate = "24.11.2026"
+	Version   = "v1.0.5"
+	Commit    = "852800d"
+	BuildDate = "15.12.2026"
 )
 
 // versionCmd represents the version command
