@@ -1,6 +1,7 @@
 package test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -328,6 +329,49 @@ func TestSwitchExistingCloneToMissingSha(t *testing.T) {
 			if count := runGit(t, repoPath, "rev-list", "HEAD", "--count"); count != tt.expectedCommits {
 				t.Errorf("Expected %s commits. Got %s", tt.expectedCommits, count)
 			}
+		})
+	}
+}
+
+func TestSubmodulesMatchSha(t *testing.T) {
+	// Git blocks local submodules by default
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+
+	subPath := t.TempDir()
+	runGit(t, subPath, "init")
+	oldSubSha := commitEmpty(t, subPath, "old")
+
+	remotePath := t.TempDir()
+	runGit(t, remotePath, "init")
+	runGit(t, remotePath, "submodule", "add", "file://"+subPath, "sub")
+	oldSha := commitEmpty(t, remotePath, "old")
+
+	newSubSha := commitEmpty(t, subPath, "new")
+	runGit(t, filepath.Join(remotePath, "sub"), "pull")
+	runGit(t, remotePath, "commit", "--all", "-m", "new")
+	newSha := runGit(t, remotePath, "rev-parse", "HEAD")
+
+	for _, shallow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shallow=%t", shallow), func(t *testing.T) {
+			repoPath := filepath.Join(t.TempDir(), "clone")
+			clonedSubPath := filepath.Join(repoPath, "sub")
+			importSha := func(version string, expectedStatus int, expectedSubSha string) {
+				t.Helper()
+				if status := utils.GitClone("file://"+remotePath, version, repoPath, false, shallow, false, true); status != expectedStatus {
+					t.Fatalf("Expected status %d. Got %d", expectedStatus, status)
+				}
+				if sha := utils.GetGitCommitSha(clonedSubPath); sha != expectedSubSha {
+					t.Errorf("Expected submodule at %s. Got %s", expectedSubSha, sha)
+				}
+			}
+
+			importSha(oldSha, utils.SuccessfullClone, oldSubSha)
+			importSha(newSha, utils.SwitchedBranch, newSubSha)
+			importSha(oldSha[:10], utils.SwitchedBranch, oldSubSha)
+
+			// Importing the current SHA again repairs outdated submodules
+			runGit(t, clonedSubPath, "switch", "--detach", newSubSha)
+			importSha(oldSha, utils.SkippedClone, oldSubSha)
 		})
 	}
 }

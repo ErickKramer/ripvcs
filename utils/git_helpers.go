@@ -233,6 +233,15 @@ func fetchMissingSha(path string, sha string, envConfig []string) error {
 	return err
 }
 
+// updateSubmodules Check out the submodule versions expected by the current commit
+func updateSubmodules(path string, envConfig []string, extraArgs ...string) error {
+	cmdArgs := append([]string{"update", "--init", "--recursive"}, extraArgs...)
+	if _, err := RunGitCmd(path, "submodule", envConfig, cmdArgs...); err != nil {
+		return fmt.Errorf("failed to update submodules of %s. Error: %w", path, err)
+	}
+	return nil
+}
+
 // shallowCloneSha Clone only the commit of a given full SHA
 func shallowCloneSha(url string, sha string, clonePath string, envConfig []string, recurseSubmodules bool) error {
 	if _, err := RunGitCmd(".", "init", envConfig, clonePath); err != nil {
@@ -248,9 +257,7 @@ func shallowCloneSha(url string, sha string, clonePath string, envConfig []strin
 		return err
 	}
 	if recurseSubmodules {
-		if _, err := RunGitCmd(clonePath, "submodule", envConfig, "update", "--init", "--recursive", "--depth", "1"); err != nil {
-			return err
-		}
+		return updateSubmodules(clonePath, envConfig, "--depth", "1")
 	}
 	return nil
 }
@@ -306,7 +313,8 @@ func GitClone(url string, version string, clonePath string, overwriteExisting bo
 	if shallowClone {
 		cmdArgs = append(cmdArgs, "--depth", "1")
 	}
-	if recurseSubmodules {
+	// Submodules of a SHA are updated after switching to it
+	if recurseSubmodules && !versionIsSha {
 		cmdArgs = append(cmdArgs, "--recurse-submodules")
 		if shallowClone {
 			cmdArgs = append(cmdArgs, "--shallow-submodules")
@@ -320,6 +328,12 @@ func GitClone(url string, version string, clonePath string, overwriteExisting bo
 	}
 
 	if skip_clone && (GetGitCommitSha(clonePath) == version || GetGitBranch(clonePath) == version) {
+		if versionIsSha && recurseSubmodules {
+			if err := updateSubmodules(clonePath, envConfig); err != nil {
+				PrintErrorMsg(err.Error())
+				return FailedClone
+			}
+		}
 		return SkippedClone
 	}
 
@@ -334,6 +348,12 @@ func GitClone(url string, version string, clonePath string, overwriteExisting bo
 		if _, err := GitSwitch(clonePath, version, false, true); err != nil {
 			PrintErrorMsg(err.Error())
 			return FailedClone
+		}
+		if recurseSubmodules {
+			if err := updateSubmodules(clonePath, envConfig); err != nil {
+				PrintErrorMsg(err.Error())
+				return FailedClone
+			}
 		}
 		if skip_clone {
 			return SwitchedBranch
