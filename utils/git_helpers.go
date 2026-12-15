@@ -56,7 +56,7 @@ func RunGitCmd(path string, gitCmd string, envConfig []string, args ...string) (
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return string(output), nil
 }
@@ -210,6 +210,51 @@ func IsValidSha(sha string) bool {
 
 }
 
+// fetchMissingSha Fetch the commit of a given SHA if an existing repository lacks it
+func fetchMissingSha(path string, sha string, envConfig []string) error {
+	if _, err := RunGitCmd(path, "cat-file", nil, "-e", sha+"^{commit}"); err == nil {
+		return nil
+	}
+	shallowOutput, err := RunGitCmd(path, "rev-parse", nil, "--is-shallow-repository")
+	if err != nil {
+		return err
+	}
+	// Shallow clones only track the default branch, so request all of them
+	fetchArgs := []string{"origin", "+refs/heads/*:refs/remotes/origin/*"}
+	if strings.TrimSpace(shallowOutput) == "true" {
+		if len(sha) == 40 {
+			if _, err := RunGitCmd(path, "fetch", envConfig, "--depth", "1", "origin", sha); err == nil {
+				return nil
+			}
+		}
+		fetchArgs = append([]string{"--unshallow"}, fetchArgs...)
+	}
+	_, err = RunGitCmd(path, "fetch", envConfig, fetchArgs...)
+	return err
+}
+
+// shallowCloneSha Clone only the commit of a given full SHA
+func shallowCloneSha(url string, sha string, clonePath string, envConfig []string, recurseSubmodules bool) error {
+	if _, err := RunGitCmd(".", "init", envConfig, clonePath); err != nil {
+		return err
+	}
+	if _, err := RunGitCmd(clonePath, "remote", envConfig, "add", "origin", url); err != nil {
+		return err
+	}
+	if _, err := RunGitCmd(clonePath, "fetch", envConfig, "--depth", "1", "origin", sha); err != nil {
+		return err
+	}
+	if _, err := GitSwitch(clonePath, sha, false, true); err != nil {
+		return err
+	}
+	if recurseSubmodules {
+		if _, err := RunGitCmd(clonePath, "submodule", envConfig, "update", "--init", "--recursive", "--depth", "1"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // GitClone Clone a given repository URL
 func GitClone(url string, version string, clonePath string, overwriteExisting bool, shallowClone bool, enablePrompt bool, recurseSubmodules bool) int {
 
@@ -237,6 +282,21 @@ func GitClone(url string, version string, clonePath string, overwriteExisting bo
 	var cmdArgs []string
 
 	versionIsSha := IsValidSha(version)
+	if shallowClone && versionIsSha && !skip_clone {
+		// Servers only serve commits by their full SHA
+		if len(version) == 40 {
+			if err := shallowCloneSha(url, version, clonePath, envConfig, recurseSubmodules); err == nil {
+				return SuccessfullClone
+			}
+			if err := os.RemoveAll(clonePath); err != nil {
+				PrintErrorMsg(fmt.Sprintf("Failed to remove incomplete clone %s. Error: %s", clonePath, err))
+				return FailedClone
+			}
+		}
+		// A shallow clone of the default branch may not contain the commit
+		shallowClone = false
+	}
+
 	if version == "" || versionIsSha {
 		cmdArgs = []string{url, clonePath}
 	} else {
@@ -254,6 +314,7 @@ func GitClone(url string, version string, clonePath string, overwriteExisting bo
 	}
 	if !skip_clone {
 		if _, err := RunGitCmd(".", "clone", envConfig, cmdArgs...); err != nil {
+			PrintErrorMsg(fmt.Sprintf("Failed to clone %s. Error: %s", clonePath, err))
 			return FailedClone
 		}
 	}
@@ -263,7 +324,15 @@ func GitClone(url string, version string, clonePath string, overwriteExisting bo
 	}
 
 	if versionIsSha {
+		// Without its own .git, git would act on a parent repository
+		if skip_clone && IsGitRepository(clonePath) {
+			if err := fetchMissingSha(clonePath, version, envConfig); err != nil {
+				PrintErrorMsg(fmt.Sprintf("Failed to fetch %s in %s. Error: %s", version, clonePath, err))
+				return FailedClone
+			}
+		}
 		if _, err := GitSwitch(clonePath, version, false, true); err != nil {
+			PrintErrorMsg(err.Error())
 			return FailedClone
 		}
 		if skip_clone {
@@ -271,6 +340,7 @@ func GitClone(url string, version string, clonePath string, overwriteExisting bo
 		}
 	} else if skip_clone {
 		if _, err := GitSwitch(clonePath, version, false, false); err != nil {
+			PrintErrorMsg(err.Error())
 			return FailedClone
 		}
 		return SwitchedBranch
