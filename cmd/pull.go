@@ -15,7 +15,11 @@ var pullCmd = &cobra.Command{
 	Short: "Pull latest version from remote.",
 	Long: `Pull latest version from remote.
 
-Update all repositories found relative to the given path or to the current path.`,
+Update all repositories found relative to the given path or to the current path.
+
+The --remote flag pulls from the given remote of each repository instead of the
+remote configured for the current branch. This is useful when a temporary
+remote (e.g. a local mirror used without internet access) should be used.`,
 	Run: func(cmd *cobra.Command, args []string) {
 		var root string
 		if len(args) == 0 {
@@ -26,6 +30,7 @@ Update all repositories found relative to the given path or to the current path.
 		gitRepos := utils.FindGitRepositories(root)
 
 		numWorkers, _ := cmd.Flags().GetInt("workers")
+		remote, _ := cmd.Flags().GetString("remote")
 
 		// Create a channel to send work to the workers with a buffer size of length gitRepos
 		// HINT: The buffer size specifies how many elements the channel can hold before blocking sends
@@ -38,7 +43,7 @@ Update all repositories found relative to the given path or to the current path.
 		for range numWorkers {
 			go func() {
 				for repo := range jobs {
-					utils.PrintGitPull(repo)
+					utils.PrintGitPull(repo, remote)
 				}
 				done <- true
 			}()
@@ -59,4 +64,5 @@ Update all repositories found relative to the given path or to the current path.
 func init() {
 	rootCmd.AddCommand(pullCmd)
 	pullCmd.Flags().IntP("workers", "w", 8, "Number of concurrent workers to use")
+	pullCmd.Flags().String("remote", "", "Name of the remote to pull from (defaults to the remote configured for the current branch)")
 }

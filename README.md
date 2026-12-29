@@ -125,6 +125,23 @@ directory within the path.
 Additionally, it is possible to add a `exclude` attribute to the `.repos` file to hard-code what
 files to exclude during import. An example of this can be seen in [nested_example.repos](./test/nested_example.repos)
 
+### Pulling from a specific remote
+
+By default `rv pull` and `rv sync` pull from the remote configured for the current branch of each
+repository (usually `origin`). The `--remote` flag pulls from another remote instead, which is
+useful when a temporary remote is added by hand, for example a local mirror used while there is no
+internet access:
+
+```console
+git remote add field-server /mnt/server/repos/my_repo.git
+rv pull --remote field-server
+rv sync --remote field-server
+```
+
+The branch that is currently checked out is pulled from the given remote, so no branch has to be
+specified. Repositories without that remote, or with a detached `HEAD`, are reported as errors and
+left untouched.
+
 ## Related Project
 
 - [vcstool](https://github.com/dirk-thomas/vcstool)

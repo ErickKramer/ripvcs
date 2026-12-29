@@ -16,7 +16,11 @@ var syncCmd = &cobra.Command{
 	Long: `Synchronize all found repositories.
 
 It stashes all changes found in the repostory, pull latest remote,
-and bring back staged changes.`,
+and bring back staged changes.
+
+The --remote flag pulls from the given remote of each repository instead of the
+remote configured for the current branch. This is useful when a temporary
+remote (e.g. a local mirror used without internet access) should be used.`,
 	Run: func(cmd *cobra.Command, args []string) {
 		var root string
 		if len(args) == 0 {
@@ -27,6 +31,7 @@ and bring back staged changes.`,
 		gitRepos := utils.FindGitRepositories(root)
 
 		numWorkers, _ := cmd.Flags().GetInt("workers")
+		remote, _ := cmd.Flags().GetString("remote")
 
 		// Create a channel to send work to the workers with a buffer size of length gitRepos
 		// HINT: The buffer size specifies how many elements the channel can hold before blocking sends
@@ -39,7 +44,7 @@ and bring back staged changes.`,
 		for range numWorkers {
 			go func() {
 				for repo := range jobs {
-					utils.PrintGitSync(repo)
+					utils.PrintGitSync(repo, remote)
 				}
 				done <- true
 			}()
@@ -60,4 +65,5 @@ and bring back staged changes.`,
 func init() {
 	rootCmd.AddCommand(syncCmd)
 	syncCmd.Flags().IntP("workers", "w", 8, "Number of concurrent workers to use")
+	syncCmd.Flags().String("remote", "", "Name of the remote to pull from (defaults to the remote configured for the current branch)")
 }
