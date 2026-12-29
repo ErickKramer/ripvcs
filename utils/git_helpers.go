@@ -109,9 +109,43 @@ func GetGitRemoteURL(path string) string {
 	return strings.TrimSpace(output)
 }
 
-// PullGitRepo Execute git pull in a given path
-func PullGitRepo(path string) string {
-	output, err := RunGitCmd(path, "pull", nil)
+// HasGitRemote Check if a given remote is configured in a git repository
+func HasGitRemote(path string, remote string) bool {
+	_, err := RunGitCmd(path, "remote", nil, "get-url", remote)
+	return err == nil
+}
+
+// GetCurrentBranch Get the checked out branch of a given path.
+// It returns an empty string when HEAD is detached.
+func GetCurrentBranch(path string) string {
+	output, err := RunGitCmd(path, "branch", nil, "--show-current")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(output)
+}
+
+// PullGitRepo Execute git pull in a given path.
+// An optional remote name can be given to pull from that remote instead of
+// the one configured for the current branch.
+func PullGitRepo(path string, remote ...string) string {
+	var pullArgs []string
+	if len(remote) > 0 && remote[0] != "" {
+		remoteName := remote[0]
+		if !HasGitRemote(path, remoteName) {
+			PrintErrorMsg(fmt.Sprintf("Failed to pull Git repository %s. Error: remote '%s' is not configured", path, remoteName))
+			return ""
+		}
+		branch := GetCurrentBranch(path)
+		if branch == "" {
+			PrintErrorMsg(fmt.Sprintf("Failed to pull Git repository %s. Error: HEAD is detached, unable to determine the branch to pull from remote '%s'", path, remoteName))
+			return ""
+		}
+		// git refuses to pull from a remote that is not the one configured for
+		// the current branch unless the branch is given explicitly.
+		pullArgs = []string{remoteName, branch}
+	}
+	output, err := RunGitCmd(path, "pull", nil, pullArgs...)
 	if err != nil {
 		PrintErrorMsg(fmt.Sprintf("Failed to pull Git repository %s. Error: %s", path, err))
 	}
@@ -127,10 +161,11 @@ func StashGitRepo(path string, stashCmd string) string {
 	return output
 }
 
-// SyncGitRepo Handle syncronization of a git repo
-func SyncGitRepo(path string) string {
+// SyncGitRepo Handle syncronization of a git repo.
+// An optional remote name can be given to pull from that remote.
+func SyncGitRepo(path string, remote ...string) string {
 	output := StashGitRepo(path, "push")
-	output += PullGitRepo(path)
+	output += PullGitRepo(path, remote...)
 	if StashGitRepo(path, "list") != "" {
 		output += StashGitRepo(path, "pop")
 	}
@@ -393,15 +428,15 @@ func PrintGitStatus(path string, skipEmpty bool, plainStatus bool) {
 }
 
 // PrintGitPull Pretty print git pull output for a given git repository
-func PrintGitPull(path string) {
-	pullMsg := PullGitRepo(path)
+func PrintGitPull(path string, remote ...string) {
+	pullMsg := PullGitRepo(path, remote...)
 
 	PrintRepoEntry(path, string(pullMsg))
 }
 
 // PrintGitSync Pretty print git sync output for a given git repository
-func PrintGitSync(path string) {
-	syncMsg := SyncGitRepo(path)
+func PrintGitSync(path string, remote ...string) {
+	syncMsg := SyncGitRepo(path, remote...)
 
 	PrintRepoEntry(path, string(syncMsg))
 }
